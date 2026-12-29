@@ -11,6 +11,8 @@ import com.smashsus.inkpress.data.ScribdDoc
 import com.smashsus.inkpress.data.ScribdPage
 import com.smashsus.inkpress.data.ScribdRepository
 import com.smashsus.inkpress.data.ScribdResolver
+import com.smashsus.inkpress.pdf.PaperFormat
+import com.smashsus.inkpress.pdf.PaperSize
 import com.smashsus.inkpress.pdf.PdfBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +35,13 @@ class InkpressController(
         private set
     var url by mutableStateOf("")
     var doc by mutableStateOf<ScribdDoc?>(null)
+        private set
+
+    /** Selected page format. Defaults to Auto (detected from the first scan). */
+    var format by mutableStateOf(PaperFormat.AUTO)
+        private set
+    /** Standard size Auto picked for the current document, once the first scan is read. */
+    var detectedFormat by mutableStateOf<PaperSize?>(null)
         private set
 
     /** Main status line shown on the press console. Swapped with animation. */
@@ -61,6 +70,32 @@ class InkpressController(
     val busy: Boolean
         get() = stage == PressStage.RESOLVING || stage == PressStage.PRESSING
 
+    /** Short label shown on the Save PDF button: "AUTO · A4", "LETTER", "AUTO", … */
+    val formatMeta: String
+        get() = when {
+            format != PaperFormat.AUTO -> format.size?.short ?: format.label.uppercase()
+            detectedFormat != null -> "AUTO · ${detectedFormat!!.short}"
+            else -> "AUTO"
+        }
+
+    fun selectFormat(next: PaperFormat) {
+        if (busy || next == format) return
+        format = next
+        val current = doc
+        if (stage == PressStage.DONE || stage == PressStage.READY) {
+            if (current != null) {
+                stage = PressStage.READY
+                progress = 0f
+                counter = "${current.pages.size} PP"
+                statusTitle = "${current.pages.size} pages ready"
+                detail = current.title
+                isError = false
+                savedUri = null
+                savedLocation = ""
+            }
+        }
+    }
+
     private fun fail(title: String, hint: String = "") {
         isError = true
         statusTitle = title
@@ -88,6 +123,7 @@ class InkpressController(
             stage = PressStage.RESOLVING
             isError = false
             doc = null
+            detectedFormat = null
             savedUri = null
             savedLocation = ""
             progress = 0f
@@ -129,6 +165,7 @@ class InkpressController(
             counter = "0 / $total"
             statusTitle = "Pressing pages"
             detail = "Fetching the original page scans…"
+            savedUri = null
 
             try {
                 val images = repo.fetchAll(current) { have ->
@@ -137,19 +174,21 @@ class InkpressController(
                         counter = "$have / $total"
                         if (have >= total) {
                             statusTitle = "Binding the PDF"
-                            detail = "Assembling $total A4 pages into one file…"
+                            detail = "Assembling $total pages into one PDF…"
                         }
                     }
                 }
                 progress = 0.95f
                 statusTitle = "Binding the PDF"
-                detail = "Assembling $total A4 pages into one file…"
+                detail = "Assembling $total pages into one PDF…"
 
-                val pdf = withContext(Dispatchers.IO) {
+                val built = withContext(Dispatchers.IO) {
                     val out = File(context.cacheDir, "inkpress-press.pdf")
-                    PdfBuilder.build(images, current.title, out)
-                    out
+                    val used = PdfBuilder.build(images, current.title, out, format)
+                    out to used
                 }
+                val pdf = built.first
+                val usedSize = built.second
                 val filename = sanitizeFilename(current.title) + ".pdf"
                 val saved = repo.savePdf(pdf, filename)
                 val mb = String.format(Locale.US, "%.1f", pdf.length() / (1024f * 1024f))
@@ -159,7 +198,7 @@ class InkpressController(
                 progress = 1f
                 counter = "$total / $total"
                 statusTitle = "Pressed to PDF"
-                detail = "${saved.name}  ·  $mb MB  ·  ${saved.location}"
+                detail = "${saved.name}  ·  $mb MB  ·  ${usedSize.label}"
                 stage = PressStage.DONE
             } catch (e: Exception) {
                 stage = PressStage.READY
@@ -175,7 +214,12 @@ class InkpressController(
 
     suspend fun loadPage(page: ScribdPage): File? {
         val current = doc ?: return null
-        return runCatching { repo.loadPage(current, page) }.getOrNull()
+        val file = runCatching { repo.loadPage(current, page) }.getOrNull() ?: return null
+        if (detectedFormat == null && page.n == current.pages.firstOrNull()?.n) {
+            val dims = withContext(Dispatchers.IO) { runCatching { PdfBuilder.readSize(file) }.getOrNull() }
+            if (dims != null) detectedFormat = PdfBuilder.detectSize(dims.first, dims.second)
+        }
+        return file
     }
 
     fun openPdf() {

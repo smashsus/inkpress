@@ -105,6 +105,7 @@ import com.smashsus.inkpress.PressStage
 import com.smashsus.inkpress.data.ScribdDoc
 import com.smashsus.inkpress.data.ScribdPage
 import com.smashsus.inkpress.data.ScribdResolver
+import com.smashsus.inkpress.pdf.PaperFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -167,6 +168,7 @@ fun InkpressScreen() {
             item { Masthead() }
             item { Box(Modifier.fillMaxWidth().height(1.dp).background(Ink)) }
             item { UrlBlock(controller, webView) }
+            item { FormatPicker(controller) }
             item { ProgressBlock(controller) }
             item { SaveBlock(controller, onSave) }
             item { ProofSheet(controller) }
@@ -318,6 +320,39 @@ private fun UrlBlock(controller: InkpressController, webView: WebView) {
                 letterSpacing = 1.8.sp,
                 color = if (pullEnabled) Paper else Ash
             )
+        }
+    }
+}
+
+/* ---------- page format ---------- */
+
+@Composable
+private fun FormatPicker(controller: InkpressController) {
+    val enabled = !controller.busy
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        PaperFormat.entries.forEach { option ->
+            val selected = controller.format == option
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .background(if (selected) Ink else Color.Transparent)
+                    .border(1.dp, if (selected) Ink else if (enabled) Silver else Fog)
+                    .clickable(enabled = enabled) { controller.selectFormat(option) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = option.label.uppercase(),
+                    fontFamily = Mono,
+                    fontSize = 9.5.sp,
+                    letterSpacing = 1.2.sp,
+                    color = if (selected) Paper else if (enabled) Ink else Ash,
+                    maxLines = 1
+                )
+            }
         }
     }
 }
@@ -536,7 +571,7 @@ private fun SaveBlock(controller: InkpressController, onSave: () -> Unit) {
         PressStage.DONE -> "Saved"
         else -> "Save PDF"
     }
-    val meta = controller.doc?.let { "${it.pages.size} PP" } ?: "A4"
+    val meta = controller.formatMeta
 
     Column(Modifier.fillMaxWidth().padding(top = 20.dp)) {
         Box(

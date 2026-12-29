@@ -4,15 +4,32 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.ln
+
+/** Standard sheet sizes in PDF points (1/72 inch), portrait orientation. */
+enum class PaperSize(val label: String, val short: String, val width: Float, val height: Float) {
+    A4("A4", "A4", 595.28f, 841.89f),
+    LETTER("Letter", "LETTER", 612f, 792f),
+    LEGAL("Legal", "LEGAL", 612f, 1008f),
+    A5("A5", "A5", 419.53f, 595.28f)
+}
+
+/** User-selectable page format. [AUTO] picks the closest standard size from the first scan. */
+enum class PaperFormat(val label: String, val size: PaperSize?) {
+    AUTO("Auto", null),
+    A4("A4", PaperSize.A4),
+    LETTER("Letter", PaperSize.LETTER),
+    LEGAL("Legal", PaperSize.LEGAL),
+    A5("A5", PaperSize.A5)
+}
 
 /**
- * Writes a minimal A4 PDF that embeds each page JPEG losslessly with DCTDecode.
+ * Writes a minimal PDF that embeds each page JPEG losslessly with DCTDecode.
  * No external PDF library is needed and the original image bytes are preserved.
  */
 object PdfBuilder {
-    private val A4_W = 595.28f
-    private val A4_H = 841.89f
-    private const val VERSION = "1.0.0"
+    private const val VERSION = "1.1.0"
 
     /** Returns the display size of a JPEG by reading its SOF marker. */
     fun jpegSize(data: ByteArray): Pair<Int, Int> {
@@ -40,22 +57,46 @@ object PdfBuilder {
         throw IllegalArgumentException("Unreadable JPEG page")
     }
 
+    /** Reads just enough of [file] to get its pixel dimensions. */
+    fun readSize(file: File): Pair<Int, Int> = file.inputStream().use { input ->
+        val buf = ByteArray(64 * 1024)
+        var total = 0
+        while (total < buf.size) {
+            val read = input.read(buf, total, buf.size - total)
+            if (read < 0) break
+            total += read
+        }
+        if (total <= 0) throw IllegalArgumentException("Empty page image")
+        jpegSize(if (total == buf.size) buf else buf.copyOf(total))
+    }
+
+    /**
+     * Picks the standard size whose portrait aspect ratio is closest to [width] x [height].
+     * Orientation is handled per page when building, so a landscape scan still lands on the
+     * right ratio. A5 shares A4's ratio, so it is manual-only.
+     */
+    fun detectSize(width: Int, height: Int): PaperSize {
+        val long = maxOf(width, height).toFloat().coerceAtLeast(1f)
+        val short = minOf(width, height).toFloat().coerceAtLeast(1f)
+        val ratio = (long / short).toDouble()
+        val candidates = listOf(PaperSize.A4, PaperSize.LETTER, PaperSize.LEGAL)
+        return candidates.minByOrNull { abs(ln((it.height / it.width).toDouble() / ratio)) } ?: PaperSize.A4
+    }
+
     /**
      * Binds [pages] (JPEG files, in order) into [output]. The file is streamed so
-     * large documents do not sit in memory twice.
+     * large documents do not sit in memory twice. Returns the sheet size actually used.
      */
-    fun build(pages: List<File>, title: String, output: File) {
+    fun build(
+        pages: List<File>,
+        title: String,
+        output: File,
+        format: PaperFormat = PaperFormat.AUTO
+    ): PaperSize {
         require(pages.isNotEmpty()) { "No pages to bind" }
 
-        val dims = pages.map { page ->
-            val head = page.inputStream().use { input ->
-                val buf = ByteArray(64 * 1024)
-                val read = input.read(buf)
-                if (read <= 0) throw IllegalArgumentException("Empty page image")
-                if (read == buf.size) buf else buf.copyOf(read)
-            }
-            jpegSize(head)
-        }
+        val dims = pages.map { page -> readSize(page) }
+        val base = format.size ?: detectSize(dims[0].first, dims[0].second)
 
         val pageCount = pages.size
         val infoId = 3 + pageCount * 3
@@ -98,6 +139,11 @@ object PdfBuilder {
                 val pageId = imgId + 2
                 val length = page.length()
 
+                // Landscape scans get a landscape sheet of the same format.
+                val landscape = width > height
+                val paperW = if (landscape) base.height else base.width
+                val paperH = if (landscape) base.width else base.height
+
                 beginObj(imgId)
                 write(
                     "<< /Type /XObject /Subtype /Image /Width $width /Height $height " +
@@ -116,11 +162,11 @@ object PdfBuilder {
                 write("\nendstream")
                 endObj()
 
-                val scale = minOf(A4_W / width, A4_H / height)
+                val scale = minOf(paperW / width, paperH / height)
                 val drawW = width * scale
                 val drawH = height * scale
-                val x = (A4_W - drawW) / 2.0
-                val y = (A4_H - drawH) / 2.0
+                val x = (paperW - drawW) / 2.0
+                val y = (paperH - drawH) / 2.0
                 val content = String.format(
                     Locale.US,
                     "q %.2f 0 0 %.2f %.2f %.2f cm /Im0 Do Q",
@@ -137,7 +183,7 @@ object PdfBuilder {
                         Locale.US,
                         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] " +
                             "/Resources << /XObject << /Im0 $imgId 0 R >> >> /Contents $contentId 0 R >>",
-                        A4_W, A4_H
+                        paperW, paperH
                     )
                 )
                 endObj()
@@ -158,6 +204,7 @@ object PdfBuilder {
             out.flush()
             out.close()
         }
+        return base
     }
 
     private fun escape(text: String): String = buildString {

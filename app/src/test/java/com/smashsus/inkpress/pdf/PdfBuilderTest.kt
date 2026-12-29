@@ -38,4 +38,35 @@ class PdfBuilderTest {
         assertTrue(text.trimEnd().endsWith("%%EOF"))
         assertTrue(text.contains("trailer"))
     }
+
+    @Test
+    fun detectsClosestStandardSize() {
+        assertEquals(PaperSize.LETTER, PdfBuilder.detectSize(904, 1206))
+        assertEquals(PaperSize.A4, PdfBuilder.detectSize(1240, 1754))
+        assertEquals(PaperSize.LEGAL, PdfBuilder.detectSize(1700, 2800))
+        // Landscape uses the same ratio, so it maps to the same portrait size.
+        assertEquals(PaperSize.A4, PdfBuilder.detectSize(1754, 1240))
+    }
+
+    @Test
+    fun honoursManualLetterFormat() {
+        val page = File(tmp.root, "001.jpg")
+        page.writeBytes(tinyJpeg)
+        val out = File(tmp.root, "letter.pdf")
+        val used = PdfBuilder.build(listOf(page), "Letter doc", out, PaperFormat.LETTER)
+        assertEquals(PaperSize.LETTER, used)
+        val text = String(out.readBytes(), Charsets.ISO_8859_1)
+        assertTrue(text.contains("/MediaBox [0 0 612.00 792.00]"))
+    }
+
+    @Test
+    fun autoFormatReturnsDetectedSize() {
+        val page = File(tmp.root, "001.jpg")
+        page.writeBytes(tinyJpeg)
+        val out = File(tmp.root, "auto.pdf")
+        val used = PdfBuilder.build(listOf(page), "Auto doc", out, PaperFormat.AUTO)
+        // A 1x1 scan has ratio 1.0, closest to Letter (1.294).
+        assertEquals(PaperSize.LETTER, used)
+        assertTrue(String(out.readBytes(), Charsets.ISO_8859_1).contains("/MediaBox [0 0 612.00 792.00]"))
+    }
 }
