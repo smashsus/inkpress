@@ -1,0 +1,870 @@
+package com.smashsus.inkpress.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.os.Build
+import android.webkit.WebView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import com.smashsus.inkpress.InkpressController
+import com.smashsus.inkpress.PressStage
+import com.smashsus.inkpress.data.ScribdDoc
+import com.smashsus.inkpress.data.ScribdPage
+import com.smashsus.inkpress.data.ScribdResolver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+@Composable
+fun InkpressScreen() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val controller = remember { InkpressController(context.applicationContext, scope) }
+
+    val webView = remember {
+        WebView(context).apply { ScribdResolver.configure(this) }
+    }
+    DisposableEffect(webView) {
+        onDispose {
+            webView.stopLoading()
+            webView.loadUrl("about:blank")
+            webView.destroy()
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) controller.press()
+        else controller.log("Storage permission is needed to save into Downloads.", "err")
+    }
+
+    val onSave: () -> Unit = {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            controller.press()
+        }
+    }
+
+    LaunchedEffect(controller.stage) {
+        if (controller.stage == PressStage.DONE) {
+            delay(2800)
+            controller.resetAfterDone()
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(Paper)) {
+        // Invisible WebView that reads the Scribd page (JS runs normally there).
+        AndroidView(
+            factory = { webView },
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(width = 360.dp, height = 640.dp)
+                .alpha(0f)
+        )
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
+                .imePadding(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 26.dp)
+        ) {
+            item { Masthead(controller) }
+            item { HeroBlock() }
+            item { Box(Modifier.fillMaxWidth().height(1.dp).background(Ink)) }
+            item { UrlBlock(controller, webView) }
+            item { LogBlock(controller) }
+            item { SaveBlock(controller, onSave) }
+            item { ProofSheet(controller) }
+            item { Footer() }
+        }
+    }
+}
+
+/* ---------- masthead ---------- */
+
+@Composable
+private fun Masthead(controller: InkpressController) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                BrandMark()
+                Text(
+                    text = "INKPRESS",
+                    fontFamily = Serif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    letterSpacing = 1.6.sp,
+                    color = Ink
+                )
+            }
+            val label = when (controller.stage) {
+                PressStage.IDLE -> "ON-DEVICE"
+                PressStage.RESOLVING -> "READING"
+                PressStage.READY -> "READY"
+                PressStage.PRESSING -> "PRESSING"
+                PressStage.DONE -> "SAVED"
+            }
+            Text(
+                text = label,
+                fontFamily = Mono,
+                fontSize = 9.sp,
+                letterSpacing = 1.4.sp,
+                color = Paper,
+                modifier = Modifier.background(Ink).padding(horizontal = 9.dp, vertical = 4.dp)
+            )
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Ink))
+    }
+}
+
+@Composable
+private fun BrandMark() {
+    Canvas(Modifier.size(22.dp)) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.5.dp.toPx()
+        drawRect(
+            color = Ink,
+            topLeft = Offset(w * 0.08f, h * 0.08f),
+            size = Size(w * 0.54f, h * 0.72f),
+            style = Stroke(sw)
+        )
+        drawRect(
+            color = Ink,
+            topLeft = Offset(w * 0.34f, h * 0.22f),
+            size = Size(w * 0.56f, h * 0.72f)
+        )
+    }
+}
+
+/* ---------- hero ---------- */
+
+@Composable
+private fun HeroBlock() {
+    val wide = LocalConfiguration.current.screenWidthDp >= 600
+    val titleSize = if (wide) 62.sp else 42.sp
+    val strokePx = with(LocalDensity.current) { (if (wide) 2.2.dp else 1.5.dp).toPx() }
+    Column(Modifier.fillMaxWidth().padding(top = 30.dp, bottom = 26.dp)) {
+        Text(
+            text = "Scribd,",
+            fontFamily = Serif,
+            fontSize = titleSize,
+            lineHeight = titleSize * 0.9f,
+            letterSpacing = (-1.4).sp,
+            color = Ink
+        )
+        Text(
+            text = "pressed to PDF.",
+            style = TextStyle(
+                fontFamily = Serif,
+                fontSize = titleSize,
+                lineHeight = titleSize * 0.94f,
+                letterSpacing = (-1.4).sp,
+                color = Ink,
+                drawStyle = Stroke(width = strokePx, join = androidx.compose.ui.graphics.StrokeJoin.Round)
+            )
+        )
+        Text(
+            text = "Paste a Scribd document link. Inkpress pulls every page and binds them into an A4 PDF on your phone.",
+            fontFamily = Serif,
+            fontSize = 16.sp,
+            lineHeight = 24.sp,
+            color = Graphite,
+            modifier = Modifier.padding(top = 16.dp)
+        )
+    }
+}
+
+/* ---------- url input ---------- */
+
+@Composable
+private fun UrlBlock(controller: InkpressController, webView: WebView) {
+    val focus = LocalFocusManager.current
+    val shake = remember { Animatable(0f) }
+    LaunchedEffect(controller.errorTick) {
+        if (controller.errorTick > 0) {
+            shake.snapTo(0f)
+            shake.animateTo(
+                targetValue = 0f,
+                animationSpec = keyframes {
+                    durationMillis = 360
+                    -8f at 50
+                    7f at 120
+                    -5f at 190
+                    3f at 260
+                    0f at 320
+                }
+            )
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 22.dp)
+            .offset { IntOffset(shake.value.roundToInt(), 0) }
+    ) {
+        Text(
+            text = "DOCUMENT LINK",
+            fontFamily = Mono,
+            fontSize = 10.sp,
+            letterSpacing = 1.5.sp,
+            color = Ash,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .background(Sheet)
+                .border(1.dp, Ink)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            if (controller.url.isEmpty()) {
+                Text(
+                    text = "https://www.scribd.com/document/…",
+                    fontFamily = Mono,
+                    fontSize = 13.sp,
+                    color = Silver,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            BasicTextField(
+                value = controller.url,
+                onValueChange = { controller.url = it },
+                enabled = !controller.busy,
+                singleLine = true,
+                textStyle = TextStyle(fontFamily = Mono, fontSize = 13.sp, color = Ink),
+                cursorBrush = SolidColor(Ink),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(onDone = {
+                    focus.clearFocus()
+                    controller.pull(webView)
+                }),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        val pullEnabled = !controller.busy
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(46.dp)
+                .background(if (pullEnabled) Ink else Color.Transparent)
+                .border(1.dp, if (pullEnabled) Ink else Silver)
+                .clickable(enabled = pullEnabled) {
+                    focus.clearFocus()
+                    controller.pull(webView)
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = if (controller.stage == PressStage.RESOLVING) "PULLING…" else "PULL PAGES",
+                fontFamily = Mono,
+                fontSize = 11.sp,
+                letterSpacing = 1.8.sp,
+                color = if (pullEnabled) Paper else Ash
+            )
+        }
+    }
+}
+
+/* ---------- press log ---------- */
+
+@Composable
+private fun LogBlock(controller: InkpressController) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 22.dp)
+            .background(Ink)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Text(
+            text = "PRESS LOG",
+            fontFamily = Mono,
+            fontSize = 9.sp,
+            letterSpacing = 2.sp,
+            color = Silver
+        )
+        Spacer(Modifier.height(7.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF343434)))
+        Spacer(Modifier.height(6.dp))
+        val lines = controller.logs.takeLast(6)
+        if (lines.isEmpty()) {
+            LogRow("›", "ready", lineKind = "")
+        } else {
+            lines.forEach { line ->
+                LogRow(
+                    mark = if (line.kind == "err") "!" else "›",
+                    text = line.text,
+                    lineKind = line.kind
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LogRow(mark: String, text: String, lineKind: String) {
+    val isErr = lineKind == "err"
+    Row(Modifier.fillMaxWidth().padding(vertical = 1.5.dp)) {
+        Text(
+            text = mark,
+            fontFamily = Mono,
+            fontSize = 11.5.sp,
+            lineHeight = 18.sp,
+            color = if (isErr) Ink else LogDim,
+            modifier = if (isErr) Modifier.background(Paper).padding(horizontal = 3.dp) else Modifier
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = text,
+            fontFamily = Mono,
+            fontSize = 11.5.sp,
+            lineHeight = 18.sp,
+            color = if (isErr || lineKind == "ok") White else LogText
+        )
+    }
+}
+
+/* ---------- save bar ---------- */
+
+@Composable
+private fun SaveBlock(controller: InkpressController, onSave: () -> Unit) {
+    val enabled = controller.stage == PressStage.READY || controller.stage == PressStage.DONE
+    val label = when (controller.stage) {
+        PressStage.PRESSING -> controller.progressLabel.ifEmpty { "Pressing…" }
+        PressStage.DONE -> "Saved"
+        else -> "Save PDF"
+    }
+    val meta = controller.doc?.let { "${it.pages.size} PP" } ?: "A4"
+
+    Column(Modifier.fillMaxWidth().padding(top = 20.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(62.dp)
+                .background(if (enabled) Ink else Color.Transparent)
+                .border(1.dp, if (enabled) Ink else Silver)
+                .clickable(enabled = controller.stage == PressStage.READY) { onSave() }
+        ) {
+            if (controller.progress > 0f) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(controller.progress.coerceIn(0f, 1f))
+                        .height(62.dp)
+                        .background(LogFill)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    if (controller.stage == PressStage.DONE) CheckMark()
+                    Text(
+                        text = label,
+                        fontFamily = Serif,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 19.sp,
+                        color = if (enabled) Paper else Silver
+                    )
+                }
+                Text(
+                    text = meta,
+                    fontFamily = Mono,
+                    fontSize = 10.sp,
+                    letterSpacing = 1.3.sp,
+                    color = Silver
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = controller.statusText,
+            fontFamily = Mono,
+            fontSize = 10.5.sp,
+            lineHeight = 15.sp,
+            color = Ash
+        )
+        if (controller.savedUri != null) {
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GhostButton("Open PDF") { controller.openPdf() }
+                GhostButton("Share") { controller.sharePdf() }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = controller.savedLocation,
+                fontFamily = Mono,
+                fontSize = 9.5.sp,
+                color = Ash
+            )
+        }
+    }
+}
+
+@Composable
+private fun CheckMark() {
+    Canvas(Modifier.size(18.dp)) {
+        val w = size.width
+        val h = size.height
+        val sw = 2.4.dp.toPx()
+        drawLine(Paper, Offset(w * 0.12f, h * 0.55f), Offset(w * 0.42f, h * 0.82f), sw, cap = StrokeCap.Square)
+        drawLine(Paper, Offset(w * 0.42f, h * 0.82f), Offset(w * 0.9f, h * 0.2f), sw, cap = StrokeCap.Square)
+    }
+}
+
+@Composable
+private fun GhostButton(text: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .height(34.dp)
+            .border(1.dp, Ink)
+            .clickable { onClick() }
+            .padding(horizontal = 13.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text.uppercase(),
+            fontFamily = Mono,
+            fontSize = 9.5.sp,
+            letterSpacing = 1.3.sp,
+            color = Ink
+        )
+    }
+}
+
+/* ---------- proof sheet ---------- */
+
+@Composable
+private fun ProofSheet(controller: InkpressController) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 18.dp)
+            .drawBehind { drawCropMarks() }
+            .padding(10.dp)
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .background(Sheet)
+                .border(1.dp, Ink)
+                .padding(16.dp)
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                when (controller.stage) {
+                    PressStage.IDLE -> EmptyProof()
+                    PressStage.RESOLVING -> LoadingProof()
+                    else -> {
+                        val currentDoc = controller.doc
+                        if (currentDoc != null) ReadyProof(controller, currentDoc) else EmptyProof()
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = controller.stage == PressStage.DONE,
+                enter = fadeIn(tween(180)) + scaleIn(
+                    initialScale = 1.35f,
+                    animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow)
+                ),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 4.dp, y = (-18).dp)
+            ) {
+                Stamp(controller.doc?.pages?.size ?: 0)
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawCropMarks() {
+    val inset = 1.dp.toPx()
+    val len = 8.dp.toPx()
+    val sw = 1.dp.toPx()
+    val w = size.width
+    val h = size.height
+    drawLine(Ink, Offset(inset, inset), Offset(inset + len, inset), sw)
+    drawLine(Ink, Offset(inset, inset), Offset(inset, inset + len), sw)
+    drawLine(Ink, Offset(w - inset, inset), Offset(w - inset - len, inset), sw)
+    drawLine(Ink, Offset(w - inset, inset), Offset(w - inset, inset + len), sw)
+    drawLine(Ink, Offset(inset, h - inset), Offset(inset + len, h - inset), sw)
+    drawLine(Ink, Offset(inset, h - inset), Offset(inset, h - inset - len), sw)
+    drawLine(Ink, Offset(w - inset, h - inset), Offset(w - inset - len, h - inset), sw)
+    drawLine(Ink, Offset(w - inset, h - inset), Offset(w - inset, h - inset - len), sw)
+}
+
+@Composable
+private fun EmptyProof() {
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 44.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhostPage(Modifier.size(40.dp, 54.dp))
+            GhostPage(Modifier.size(40.dp, 54.dp).offset(y = (-7).dp))
+            GhostPage(Modifier.size(40.dp, 54.dp).offset(y = 4.dp))
+        }
+        Spacer(Modifier.height(22.dp))
+        Text(
+            text = "Nothing on the press yet.",
+            fontFamily = Serif,
+            fontWeight = FontWeight.Bold,
+            fontSize = 22.sp,
+            color = Ink,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Paste a Scribd document link and Inkpress will lay out every page here.",
+            fontFamily = Mono,
+            fontSize = 11.sp,
+            lineHeight = 18.sp,
+            color = Ash,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 12.dp)
+        )
+    }
+}
+
+@Composable
+private fun GhostPage(modifier: Modifier) {
+    Box(modifier.background(Sheet).border(1.dp, Silver))
+}
+
+@Composable
+private fun LoadingProof() {
+    val blink by rememberInfiniteTransition(label = "loading").animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
+        label = "loading-alpha"
+    )
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth(0.6f).height(22.dp).background(Fog.copy(alpha = blink)))
+        Spacer(Modifier.height(10.dp))
+        Box(Modifier.fillMaxWidth(0.36f).height(11.dp).background(Fog.copy(alpha = blink)))
+        Spacer(Modifier.height(18.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Fog))
+        Spacer(Modifier.height(16.dp))
+        for (row in 0 until 3) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                for (col in 0 until 3) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .aspectRatio(0.75f)
+                            .background(Fog.copy(alpha = blink))
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun ReadyProof(controller: InkpressController, doc: ScribdDoc) {
+    val pop = remember { Animatable(1f) }
+    LaunchedEffect(controller.resolvedTick) {
+        if (controller.resolvedTick > 0) {
+            pop.snapTo(1.28f)
+            pop.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow)
+            )
+        }
+    }
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = doc.title,
+                    fontFamily = Serif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 21.sp,
+                    lineHeight = 24.sp,
+                    color = Ink
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "${doc.pages.size} pages  |  A4 proof  |  doc ${doc.doc}",
+                    fontFamily = Mono,
+                    fontSize = 9.5.sp,
+                    lineHeight = 14.sp,
+                    color = Ash
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "${doc.pages.size}",
+                    fontFamily = Serif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 50.sp,
+                    lineHeight = 50.sp,
+                    color = Ink,
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = pop.value
+                        scaleY = pop.value
+                        transformOrigin = TransformOrigin(1f, 0.5f)
+                    }
+                )
+                Text(
+                    text = "PAGES",
+                    fontFamily = Mono,
+                    fontSize = 9.sp,
+                    letterSpacing = 1.6.sp,
+                    color = Ash
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Ink))
+        Spacer(Modifier.height(14.dp))
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            modifier = Modifier.fillMaxWidth().height(430.dp).clipToBounds(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(bottom = 4.dp)
+        ) {
+            items(doc.pages, key = { it.n }) { page ->
+                PageThumb(page, doc, controller)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageThumb(page: ScribdPage, doc: ScribdDoc, controller: InkpressController) {
+    var bitmap by remember(doc.doc, page.n) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(doc.doc, page.n) { mutableStateOf(false) }
+    val blink by rememberInfiniteTransition(label = "thumb").animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
+        label = "thumb-alpha"
+    )
+
+    LaunchedEffect(doc.doc, page.n) {
+        try {
+            val file = controller.loadPage(page)
+            if (file != null) {
+                val bmp = withContext(Dispatchers.IO) {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                    BitmapFactory.decodeFile(file.absolutePath, opts)
+                }
+                if (bmp != null) bitmap = bmp.asImageBitmap() else failed = true
+            } else {
+                failed = true
+            }
+        } catch (e: Exception) {
+            failed = true
+        }
+    }
+
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.75f)
+                .background(Fog),
+            contentAlignment = Alignment.Center
+        ) {
+            val img = bitmap
+            if (img != null) {
+                Image(
+                    bitmap = img,
+                    contentDescription = "Page ${page.n}",
+                    contentScale = ContentScale.Crop,
+                    colorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) }),
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (failed) {
+                Text(text = "no page", fontFamily = Mono, fontSize = 9.sp, color = Ash)
+            } else {
+                Box(Modifier.fillMaxSize().background(Fog.copy(alpha = blink)))
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            text = "%02d".format(page.n),
+            fontFamily = Mono,
+            fontSize = 9.sp,
+            letterSpacing = 0.8.sp,
+            color = Ash
+        )
+    }
+}
+
+@Composable
+private fun Stamp(pages: Int) {
+    Box(
+        Modifier
+            .rotate(-7f)
+            .background(White.copy(alpha = 0.94f))
+            .padding(4.dp)
+            .border(2.dp, Ink)
+            .padding(2.dp)
+            .border(1.dp, Ink)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = "PRESSED",
+                fontFamily = Serif,
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                letterSpacing = 2.4.sp,
+                color = Ink
+            )
+            Text(
+                text = "$pages PP / A4",
+                fontFamily = Mono,
+                fontSize = 8.sp,
+                letterSpacing = 1.2.sp,
+                color = Graphite
+            )
+        }
+    }
+}
+
+/* ---------- footer ---------- */
+
+@Composable
+private fun Footer() {
+    Column(
+        Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = "Runs on-device. Nothing is uploaded.",
+            fontFamily = Mono,
+            fontSize = 9.sp,
+            color = Ash
+        )
+        Text(
+            text = "github.com/smassus/inkpress",
+            fontFamily = Mono,
+            fontSize = 9.sp,
+            color = Ink,
+            textDecoration = TextDecoration.Underline
+        )
+    }
+}
