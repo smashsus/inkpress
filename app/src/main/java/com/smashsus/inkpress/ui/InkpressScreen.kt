@@ -492,7 +492,14 @@ private fun ProgressTrack(stage: PressStage, fill: Float) {
 private fun SuccessCheck(modifier: Modifier = Modifier) {
     val draw = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
-        draw.animateTo(1f, tween(durationMillis = 420, easing = FastOutSlowInEasing))
+        draw.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(
+                durationMillis = 950,
+                delayMillis = 120,
+                easing = FastOutSlowInEasing
+            )
+        )
     }
     Canvas(modifier) {
         val w = size.width
