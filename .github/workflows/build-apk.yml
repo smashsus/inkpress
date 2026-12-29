@@ -3,7 +3,7 @@ name: Build Inkpress APK
 on:
   push:
     branches: ["main", "master"]
-  tags: ["v*"]
+    tags: ["v*"]
   pull_request:
     branches: ["main", "master"]
   workflow_dispatch:
@@ -46,7 +46,7 @@ jobs:
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
-              -dname "CN=Inkpress, O=Inkpress, C=US"
+              -dname "CN=Agent Studio, O=Agent Studio, C=US"
           fi
 
       - name: Run unit tests
@@ -120,7 +120,7 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           VERSION="${TAG#v}"
           cat > notes.md <<EOF
-          **Inkpress v${VERSION}** is an Android app that presses a public Scribd document into an A4 PDF on your phone.
+          **Inkpress v${VERSION}** is an Android app that presses a public Scribd document into an on-device A4 PDF.
 
           **Assets**
           - \`Inkpress-v${VERSION}.apk\` — release build, signed and ready to install.
@@ -129,13 +129,13 @@ jobs:
 
           **Install**
           1. Download \`Inkpress-v${VERSION}.apk\` on your Android 8.0+ device.
-          2. Allow "Install unknown apps" if asked.
+          2. Allow "Install unknown apps" for your browser or file manager if asked.
           3. Open Inkpress, paste a public Scribd document link, tap Pull pages, then Save PDF.
 
           **Notes**
           - Only public, ungated Scribd documents are supported.
           - Page images are fetched directly from Scribd's asset host; the PDF is built on-device with no uploads.
-          - The UI is monochrome: ink, paper, grey only.
+          - The UI is monochrome: ink, paper and grey only.
           EOF
           gh release create "$TAG" out/*.apk out/SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" \
