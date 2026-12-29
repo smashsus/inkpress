@@ -68,6 +68,8 @@ class InkpressController(
         errorTick++
     }
 
+    fun report(title: String, hint: String = "") = fail(title, hint)
+
     fun pull(webView: WebView) {
         if (busy) return
         val clean = url.trim()

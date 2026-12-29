@@ -131,7 +131,7 @@ fun InkpressScreen() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) controller.press()
-        else controller.log("Storage permission is needed to save into Downloads.", "err")
+        else controller.report("Storage permission needed", "Allow storage access to save the PDF into Downloads.")
     }
 
     val onSave: () -> Unit = {
