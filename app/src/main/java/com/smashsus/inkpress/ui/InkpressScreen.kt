@@ -165,7 +165,6 @@ fun InkpressScreen() {
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 26.dp)
         ) {
             item { Masthead() }
-            item { HeroBlock() }
             item { Box(Modifier.fillMaxWidth().height(1.dp).background(Ink)) }
             item { UrlBlock(controller, webView) }
             item { ProgressBlock(controller) }
@@ -220,36 +219,6 @@ private fun BrandMark() {
             color = Ink,
             topLeft = Offset(w * 0.34f, h * 0.22f),
             size = Size(w * 0.56f, h * 0.72f)
-        )
-    }
-}
-
-/* ---------- hero ---------- */
-
-@Composable
-private fun HeroBlock() {
-    val wide = LocalConfiguration.current.screenWidthDp >= 600
-    val titleSize = if (wide) 62.sp else 42.sp
-    val strokePx = with(LocalDensity.current) { (if (wide) 2.2.dp else 1.5.dp).toPx() }
-    Column(Modifier.fillMaxWidth().padding(top = 30.dp, bottom = 26.dp)) {
-        Text(
-            text = "Scribd,",
-            fontFamily = Serif,
-            fontSize = titleSize,
-            lineHeight = titleSize * 0.9f,
-            letterSpacing = (-1.4).sp,
-            color = Ink
-        )
-        Text(
-            text = "pressed to PDF.",
-            style = TextStyle(
-                fontFamily = Serif,
-                fontSize = titleSize,
-                lineHeight = titleSize * 0.94f,
-                letterSpacing = (-1.4).sp,
-                color = Ink,
-                drawStyle = Stroke(width = strokePx, join = androidx.compose.ui.graphics.StrokeJoin.Round)
-            )
         )
     }
 }
@@ -432,23 +401,38 @@ private fun ProgressBlock(controller: InkpressController) {
                 )
             }
             if (controller.counter.isNotEmpty()) {
+                val parts = controller.counter.split(" / ", limit = 2)
+                val current = parts[0]
+                val suffix = if (parts.size == 2) " / ${parts[1]}" else ""
                 Spacer(Modifier.width(10.dp))
-                AnimatedContent(
-                    targetState = controller.counter,
-                    transitionSpec = {
-                        (slideInVertically(tween(160)) { it / 2 } + fadeIn(tween(140))) togetherWith
-                            (slideOutVertically(tween(140)) { -it / 2 } + fadeOut(tween(110)))
-                    },
-                    label = "status-counter"
-                ) { count ->
-                    Text(
-                        text = count,
-                        fontFamily = Mono,
-                        fontSize = 10.5.sp,
-                        letterSpacing = 1.2.sp,
-                        color = Silver,
-                        maxLines = 1
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AnimatedContent(
+                        targetState = current,
+                        transitionSpec = {
+                            (slideInVertically(tween(160)) { it / 2 } + fadeIn(tween(140))) togetherWith
+                                (slideOutVertically(tween(140)) { -it / 2 } + fadeOut(tween(110)))
+                        },
+                        label = "status-counter"
+                    ) { count ->
+                        Text(
+                            text = count,
+                            fontFamily = Mono,
+                            fontSize = 10.5.sp,
+                            letterSpacing = 1.2.sp,
+                            color = Silver,
+                            maxLines = 1
+                        )
+                    }
+                    if (suffix.isNotEmpty()) {
+                        Text(
+                            text = suffix,
+                            fontFamily = Mono,
+                            fontSize = 10.5.sp,
+                            letterSpacing = 1.2.sp,
+                            color = Silver,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
