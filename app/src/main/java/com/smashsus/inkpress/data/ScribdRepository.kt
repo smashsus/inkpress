@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.webkit.CookieManager
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -17,6 +18,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -30,7 +32,11 @@ class ScribdRepository(private val context: Context) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
+
+    // Bounds the number of simultaneous requests from both thumbnails and the press.
+    private val gate = Semaphore(MAX_PARALLEL)
 
     private fun pageDir(doc: ScribdDoc): File =
         File(File(context.cacheDir, "pages"), doc.doc).apply { mkdirs() }
@@ -38,46 +44,91 @@ class ScribdRepository(private val context: Context) {
     private fun pageFile(doc: ScribdDoc, page: ScribdPage): File =
         File(pageDir(doc), "%03d.jpg".format(page.n))
 
-    suspend fun loadPage(doc: ScribdDoc, page: ScribdPage): File = withContext(Dispatchers.IO) {
-        val file = pageFile(doc, page)
-        if (file.exists() && file.length() > 512L) return@withContext file
+    /**
+     * Scribd exposes each page image on two hosts:
+     *  - html.scribd.com serves the original scan straight from origin storage
+     *  - html.scribdassets.com runs it through Fastly's image optimizer, which
+     *    frequently answers 403 to non-browser clients
+     * We try the original host first, then fall back, with a short retry on 403/429/5xx.
+     */
+    private fun downloadPage(doc: ScribdDoc, page: ScribdPage): ByteArray {
+        val cookies = cookieHeader()
+        var lastError = "no response"
+        for (host in HOSTS) {
+            val url = "https://$host/${doc.doc}/images/${page.n}-${page.hash}.jpg"
+            for (attempt in 0 until MAX_ATTEMPTS) {
+                try {
+                    val builder = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", ScribdResolver.DESKTOP_UA)
+                        .header("Accept", "image/jpeg,*/*;q=0.8")
+                        .header("Accept-Language", "en-US,en;q=0.9")
+                        .header("Referer", "https://www.scribd.com/")
+                    if (cookies.isNotEmpty()) builder.header("Cookie", cookies)
 
-        val url = "https://html.scribdassets.com/${doc.doc}/images/${page.n}-${page.hash}.jpg"
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", ScribdResolver.DESKTOP_UA)
-            .header("Accept", "image/jpeg,*/*;q=0.8")
-            .build()
+                    client.newCall(builder.build()).execute().use { response ->
+                        if (response.isSuccessful) {
+                            val body = response.body?.bytes()
+                                ?: throw IOException("empty response")
+                            if (body.size < 2 || body[0] != 0xFF.toByte() || body[1] != 0xD8.toByte()) {
+                                throw IOException("not a JPEG")
+                            }
+                            return body
+                        }
+                        lastError = "HTTP ${response.code}"
+                        val retryable = response.code == 403 || response.code == 429 || response.code >= 500
+                        if (!retryable) break
+                    }
+                } catch (e: IOException) {
+                    lastError = e.message ?: "network error"
+                }
+                if (attempt < MAX_ATTEMPTS - 1) {
+                    try {
+                        Thread.sleep(350L * (attempt + 1))
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw IOException("Cancelled")
+                    }
+                }
+            }
+        }
+        throw IllegalStateException("Scribd refused page ${page.n} ($lastError)")
+    }
 
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IllegalStateException("Page ${page.n} returned HTTP ${response.code}")
-            }
-            val body = response.body?.bytes()
-                ?: throw IllegalStateException("Page ${page.n} came back empty")
-            if (body.size < 2 || body[0] != 0xFF.toByte() || body[1] != 0xD8.toByte()) {
-                throw IllegalStateException("Page ${page.n} is not a JPEG")
-            }
+    private fun cookieHeader(): String {
+        val manager = CookieManager.getInstance()
+        val parts = listOfNotNull(
+            runCatching { manager.getCookie("https://www.scribd.com") }.getOrNull(),
+            runCatching { manager.getCookie("https://html.scribd.com") }.getOrNull()
+        ).filter { it.isNotBlank() }
+        return parts.joinToString("; ")
+    }
+
+    suspend fun loadPage(doc: ScribdDoc, page: ScribdPage): File = gate.withPermit {
+        withContext(Dispatchers.IO) {
+            val file = pageFile(doc, page)
+            if (file.exists() && file.length() > 512L) return@withContext file
+
+            val body = downloadPage(doc, page)
             val tmp = File(file.parentFile, "${file.name}.tmp")
             tmp.writeBytes(body)
             if (!tmp.renameTo(file)) {
                 file.writeBytes(body)
                 tmp.delete()
             }
+            file
         }
-        file
     }
 
     suspend fun fetchAll(doc: ScribdDoc, onProgress: suspend (Int) -> Unit): List<File> =
         coroutineScope {
             val done = AtomicInteger(0)
-            val gate = Semaphore(6)
             val results = doc.pages.map { page ->
                 async(Dispatchers.IO) {
-                    gate.withPermit { loadPage(doc, page) }
+                    val file = loadPage(doc, page)
                     val count = done.incrementAndGet()
                     onProgress(count)
-                    page.n to pageFile(doc, page)
+                    page.n to file
                 }
             }.awaitAll()
             results.sortedBy { it.first }.map { it.second }
@@ -121,5 +172,11 @@ class ScribdRepository(private val context: Context) {
             val uri = FileProvider.getUriForFile(context, context.packageName + ".files", dest)
             SavedFile(uri, filename, dest.absolutePath)
         }
+    }
+
+    private companion object {
+        const val MAX_PARALLEL = 4
+        const val MAX_ATTEMPTS = 2
+        val HOSTS = listOf("html.scribd.com", "html.scribdassets.com")
     }
 }

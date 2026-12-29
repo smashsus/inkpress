@@ -12,8 +12,8 @@ Download the latest release APK from the [releases page](https://github.com/smas
 
 1. Paste a public Scribd document link (e.g. `https://www.scribd.com/document/<id>/<title>`).
 2. Tap **PULL PAGES**.
-3. The proof sheet lays out every page; thumbnails stream in as they load.
-4. Tap **SAVE PDF**. The button fills as pages are fetched and bound.
+3. The black status block shows live progress (animated text swaps + progress bar), and the proof sheet lays out every page as thumbnails stream in.
+4. Tap **SAVE PDF**. The bar fills as pages are fetched and bound, then the check mark draws in and the status swaps to *Pressed to PDF*.
 5. When the press finishes, use **Open PDF** or **Share** to view or share the result. On Android 10+ the PDF goes to Downloads → Inkpress; on Android 8/9 it lands in app-specific storage (the **Open PDF** button needs the file provider).
 
 ## Design
@@ -23,7 +23,7 @@ Monochrome only: ink `#0A0A0A`, paper `#EBEBEB`, grey ink, grey fills. Display s
 ## How it works
 
 - `ScribdResolver` loads the Scribd page in a real WebView (desktop UA, off-screen) and extracts `docManager.addPage` URLs from the rendered DOM via a JavaScript probe.
-- `ScribdRepository` downloads each page JPEG from `https://html.scribdassets.com/<doc>/images/<n>-<hash>.jpg` in parallel (6 at a time).
+- `ScribdRepository` downloads each page JPEG in parallel (4 at a time) from `https://html.scribd.com/<doc>/images/<n>-<hash>.jpg` (the original scan), falling back to `html.scribdassets.com` with cookies, referer and retries if the first host refuses the request.
 - `PdfBuilder` writes a minimal PDF 1.4 with each JPEG embedded via `/Filter /DCTDecode`, so the scans are stored losslessly. Pages are fitted to A4 and centered.
 - Saving uses MediaStore (Android 10+) or app-specific storage (older), with a FileProvider for sharing/opening.
 

@@ -7,8 +7,12 @@ import android.os.Build
 import android.webkit.WebView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -18,7 +22,11 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -139,13 +147,6 @@ fun InkpressScreen() {
         }
     }
 
-    LaunchedEffect(controller.stage) {
-        if (controller.stage == PressStage.DONE) {
-            delay(2800)
-            controller.resetAfterDone()
-        }
-    }
-
     Box(Modifier.fillMaxSize().background(Paper)) {
         // Invisible WebView that reads the Scribd page (JS runs normally there).
         AndroidView(
@@ -163,11 +164,11 @@ fun InkpressScreen() {
                 .imePadding(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 26.dp)
         ) {
-            item { Masthead(controller) }
+            item { Masthead() }
             item { HeroBlock() }
             item { Box(Modifier.fillMaxWidth().height(1.dp).background(Ink)) }
             item { UrlBlock(controller, webView) }
-            item { LogBlock(controller) }
+            item { ProgressBlock(controller) }
             item { SaveBlock(controller, onSave) }
             item { ProofSheet(controller) }
             item { Footer() }
@@ -178,12 +179,11 @@ fun InkpressScreen() {
 /* ---------- masthead ---------- */
 
 @Composable
-private fun Masthead(controller: InkpressController) {
+private fun Masthead() {
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -199,21 +199,6 @@ private fun Masthead(controller: InkpressController) {
                     color = Ink
                 )
             }
-            val label = when (controller.stage) {
-                PressStage.IDLE -> "ON-DEVICE"
-                PressStage.RESOLVING -> "READING"
-                PressStage.READY -> "READY"
-                PressStage.PRESSING -> "PRESSING"
-                PressStage.DONE -> "SAVED"
-            }
-            Text(
-                text = label,
-                fontFamily = Mono,
-                fontSize = 9.sp,
-                letterSpacing = 1.4.sp,
-                color = Paper,
-                modifier = Modifier.background(Ink).padding(horizontal = 9.dp, vertical = 4.dp)
-            )
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Ink))
     }
@@ -265,14 +250,6 @@ private fun HeroBlock() {
                 color = Ink,
                 drawStyle = Stroke(width = strokePx, join = androidx.compose.ui.graphics.StrokeJoin.Round)
             )
-        )
-        Text(
-            text = "Paste a Scribd document link. Inkpress pulls every page and binds them into an A4 PDF on your phone.",
-            fontFamily = Serif,
-            fontSize = 16.sp,
-            lineHeight = 24.sp,
-            color = Graphite,
-            modifier = Modifier.padding(top = 16.dp)
         )
     }
 }
@@ -376,62 +353,185 @@ private fun UrlBlock(controller: InkpressController, webView: WebView) {
     }
 }
 
-/* ---------- press log ---------- */
+/* ---------- press status + progress ---------- */
 
 @Composable
-private fun LogBlock(controller: InkpressController) {
+private fun ProgressBlock(controller: InkpressController) {
+    val shake = remember { Animatable(0f) }
+    LaunchedEffect(controller.errorTick) {
+        if (controller.errorTick > 0) {
+            shake.snapTo(0f)
+            shake.animateTo(
+                targetValue = 0f,
+                animationSpec = keyframes {
+                    durationMillis = 380
+                    -7f at 50
+                    6f at 120
+                    -4f at 190
+                    3f at 260
+                    0f at 330
+                }
+            )
+        }
+    }
+    val fill by animateFloatAsState(
+        targetValue = controller.progress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "press-fill"
+    )
+
     Column(
         Modifier
             .fillMaxWidth()
             .padding(top = 22.dp)
+            .offset { IntOffset(shake.value.roundToInt(), 0) }
             .background(Ink)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
-        Text(
-            text = "PRESS LOG",
-            fontFamily = Mono,
-            fontSize = 9.sp,
-            letterSpacing = 2.sp,
-            color = Silver
-        )
-        Spacer(Modifier.height(7.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF343434)))
-        Spacer(Modifier.height(6.dp))
-        val lines = controller.logs.takeLast(6)
-        if (lines.isEmpty()) {
-            LogRow("›", "ready", lineKind = "")
-        } else {
-            lines.forEach { line ->
-                LogRow(
-                    mark = if (line.kind == "err") "!" else "›",
-                    text = line.text,
-                    lineKind = line.kind
+        Row(
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (controller.stage == PressStage.DONE) {
+                SuccessCheck(Modifier.size(20.dp))
+                Spacer(Modifier.width(9.dp))
+            } else if (controller.isError) {
+                Box(
+                    Modifier.size(18.dp).background(Paper),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "!",
+                        fontFamily = Mono,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        color = Ink
+                    )
+                }
+                Spacer(Modifier.width(9.dp))
+            }
+            AnimatedContent(
+                targetState = controller.statusTitle,
+                transitionSpec = {
+                    (slideInVertically(tween(220)) { it } + fadeIn(tween(180))) togetherWith
+                        (slideOutVertically(tween(170)) { -it } + fadeOut(tween(130)))
+                },
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+                label = "status-title"
+            ) { title ->
+                Text(
+                    text = title,
+                    fontFamily = Serif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    lineHeight = 22.sp,
+                    color = Paper,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+            if (controller.counter.isNotEmpty()) {
+                Spacer(Modifier.width(10.dp))
+                AnimatedContent(
+                    targetState = controller.counter,
+                    transitionSpec = {
+                        (slideInVertically(tween(160)) { it / 2 } + fadeIn(tween(140))) togetherWith
+                            (slideOutVertically(tween(140)) { -it / 2 } + fadeOut(tween(110)))
+                    },
+                    label = "status-counter"
+                ) { count ->
+                    Text(
+                        text = count,
+                        fontFamily = Mono,
+                        fontSize = 10.5.sp,
+                        letterSpacing = 1.2.sp,
+                        color = Silver,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        ProgressTrack(controller.stage, fill)
+        Spacer(Modifier.height(10.dp))
+        AnimatedContent(
+            targetState = controller.detail,
+            transitionSpec = {
+                (fadeIn(tween(240)) + slideInVertically(tween(240)) { it / 3 }) togetherWith
+                    fadeOut(tween(140))
+            },
+            label = "status-detail"
+        ) { line ->
+            Text(
+                text = line,
+                fontFamily = Mono,
+                fontSize = 9.5.sp,
+                lineHeight = 14.sp,
+                color = LogDim,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
 
 @Composable
-private fun LogRow(mark: String, text: String, lineKind: String) {
-    val isErr = lineKind == "err"
-    Row(Modifier.fillMaxWidth().padding(vertical = 1.5.dp)) {
-        Text(
-            text = mark,
-            fontFamily = Mono,
-            fontSize = 11.5.sp,
-            lineHeight = 18.sp,
-            color = if (isErr) Ink else LogDim,
-            modifier = if (isErr) Modifier.background(Paper).padding(horizontal = 3.dp) else Modifier
+private fun ProgressTrack(stage: PressStage, fill: Float) {
+    val reading = stage == PressStage.RESOLVING
+    val sweep = rememberInfiniteTransition(label = "indeterminate")
+    val pos by sweep.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1050, easing = LinearEasing)),
+        label = "sweep"
+    )
+    Canvas(Modifier.fillMaxWidth().height(3.dp)) {
+        val w = size.width
+        val h = size.height
+        drawRect(color = Color(0xFF343434), size = size)
+        if (reading) {
+            val seg = w * 0.3f
+            val x = -seg + pos * (w + seg)
+            val left = x.coerceAtLeast(0f)
+            val right = (x + seg).coerceAtMost(w)
+            if (right > left) {
+                drawRect(color = Paper, topLeft = Offset(left, 0f), size = Size(right - left, h))
+            }
+        } else if (fill > 0f) {
+            drawRect(color = Paper, size = Size(w * fill, h))
+        }
+    }
+}
+
+@Composable
+private fun SuccessCheck(modifier: Modifier = Modifier) {
+    val draw = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        draw.animateTo(1f, tween(durationMillis = 420, easing = FastOutSlowInEasing))
+    }
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        drawCircle(
+            color = Paper,
+            radius = w * 0.47f,
+            center = Offset(w / 2f, h / 2f),
+            style = Stroke(width = 1.4.dp.toPx())
         )
-        Spacer(Modifier.width(5.dp))
-        Text(
-            text = text,
-            fontFamily = Mono,
-            fontSize = 11.5.sp,
-            lineHeight = 18.sp,
-            color = if (isErr || lineKind == "ok") White else LogText
-        )
+        val a = Offset(w * 0.25f, h * 0.52f)
+        val b = Offset(w * 0.43f, h * 0.70f)
+        val c = Offset(w * 0.76f, h * 0.33f)
+        val p = draw.value
+        val sw = 2.1.dp.toPx()
+        val p1 = (p / 0.42f).coerceIn(0f, 1f)
+        val p2 = ((p - 0.42f) / 0.58f).coerceIn(0f, 1f)
+        if (p1 > 0f) {
+            drawLine(Paper, a, Offset(a.x + (b.x - a.x) * p1, a.y + (b.y - a.y) * p1), sw, cap = StrokeCap.Square)
+        }
+        if (p2 > 0f) {
+            drawLine(Paper, b, Offset(b.x + (c.x - b.x) * p2, b.y + (c.y - b.y) * p2), sw, cap = StrokeCap.Square)
+        }
     }
 }
 
@@ -441,7 +541,7 @@ private fun LogRow(mark: String, text: String, lineKind: String) {
 private fun SaveBlock(controller: InkpressController, onSave: () -> Unit) {
     val enabled = controller.stage == PressStage.READY || controller.stage == PressStage.DONE
     val label = when (controller.stage) {
-        PressStage.PRESSING -> controller.progressLabel.ifEmpty { "Pressing…" }
+        PressStage.PRESSING -> "Pressing…"
         PressStage.DONE -> "Saved"
         else -> "Save PDF"
     }
@@ -454,28 +554,25 @@ private fun SaveBlock(controller: InkpressController, onSave: () -> Unit) {
                 .height(62.dp)
                 .background(if (enabled) Ink else Color.Transparent)
                 .border(1.dp, if (enabled) Ink else Silver)
-                .clickable(enabled = controller.stage == PressStage.READY) { onSave() }
+                .clickable(enabled = enabled) { onSave() }
+                .padding(horizontal = 18.dp),
+            contentAlignment = Alignment.CenterStart
         ) {
-            if (controller.progress > 0f) {
-                Box(
-                    Modifier
-                        .fillMaxWidth(controller.progress.coerceIn(0f, 1f))
-                        .height(62.dp)
-                        .background(LogFill)
-                )
-            }
             Row(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(9.dp)
-                ) {
-                    if (controller.stage == PressStage.DONE) CheckMark()
+                AnimatedContent(
+                    targetState = label,
+                    transitionSpec = {
+                        (slideInVertically(tween(220)) { it } + fadeIn(tween(180))) togetherWith
+                            (slideOutVertically(tween(170)) { -it } + fadeOut(tween(130)))
+                    },
+                    label = "save-label"
+                ) { text ->
                     Text(
-                        text = label,
+                        text = text,
                         fontFamily = Serif,
                         fontWeight = FontWeight.Bold,
                         fontSize = 19.sp,
@@ -491,14 +588,6 @@ private fun SaveBlock(controller: InkpressController, onSave: () -> Unit) {
                 )
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = controller.statusText,
-            fontFamily = Mono,
-            fontSize = 10.5.sp,
-            lineHeight = 15.sp,
-            color = Ash
-        )
         if (controller.savedUri != null) {
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -513,17 +602,6 @@ private fun SaveBlock(controller: InkpressController, onSave: () -> Unit) {
                 color = Ash
             )
         }
-    }
-}
-
-@Composable
-private fun CheckMark() {
-    Canvas(Modifier.size(18.dp)) {
-        val w = size.width
-        val h = size.height
-        val sw = 2.4.dp.toPx()
-        drawLine(Paper, Offset(w * 0.12f, h * 0.55f), Offset(w * 0.42f, h * 0.82f), sw, cap = StrokeCap.Square)
-        drawLine(Paper, Offset(w * 0.42f, h * 0.82f), Offset(w * 0.9f, h * 0.2f), sw, cap = StrokeCap.Square)
     }
 }
 

@@ -22,8 +22,6 @@ import java.util.Locale
 
 enum class PressStage { IDLE, RESOLVING, READY, PRESSING, DONE }
 
-data class LogLine(val text: String, val kind: String = "")
-
 class InkpressController(
     private val context: Context,
     private val scope: CoroutineScope
@@ -36,13 +34,20 @@ class InkpressController(
     var url by mutableStateOf("")
     var doc by mutableStateOf<ScribdDoc?>(null)
         private set
-    var logs by mutableStateOf(listOf<LogLine>())
+
+    /** Main status line shown on the press console. Swapped with animation. */
+    var statusTitle by mutableStateOf("Waiting for a link")
         private set
+    /** Right-aligned counter, e.g. "12 / 81" or "81 PP". Swapped with animation. */
+    var counter by mutableStateOf("")
+        private set
+    /** Secondary context line under the progress bar. */
+    var detail by mutableStateOf("Paste a public Scribd document link to begin.")
+        private set
+    var isError by mutableStateOf(false)
+        private set
+
     var progress by mutableStateOf(0f)
-        private set
-    var progressLabel by mutableStateOf("")
-        private set
-    var statusText by mutableStateOf("Pull a document to enable the press.")
         private set
     var savedUri by mutableStateOf<Uri?>(null)
         private set
@@ -56,12 +61,10 @@ class InkpressController(
     val busy: Boolean
         get() = stage == PressStage.RESOLVING || stage == PressStage.PRESSING
 
-    fun log(text: String, kind: String = "") {
-        logs = (logs + LogLine(text, kind)).takeLast(60)
-    }
-
-    private fun fail(message: String) {
-        log(message, "err")
+    private fun fail(title: String, hint: String = "") {
+        isError = true
+        statusTitle = title
+        detail = hint
         errorTick++
     }
 
@@ -69,38 +72,42 @@ class InkpressController(
         if (busy) return
         val clean = url.trim()
         if (clean.isEmpty()) {
-            fail("Paste a Scribd document link first.")
+            fail("No link yet", "Paste a Scribd document link first.")
             return
         }
         val host = runCatching { Uri.parse(clean).host }.getOrNull().orEmpty().lowercase()
         if (host != "scribd.com" && !host.endsWith(".scribd.com")) {
-            fail("That does not look like a Scribd link.")
+            fail("Not a Scribd link", "Link must point to scribd.com/document/…")
             return
         }
 
         job?.cancel()
         job = scope.launch {
             stage = PressStage.RESOLVING
+            isError = false
             doc = null
             savedUri = null
             savedLocation = ""
             progress = 0f
-            progressLabel = ""
-            statusText = "Reading the document page…"
-            log("reading " + clean.removePrefix("https://").removePrefix("http://").removePrefix("www."))
+            counter = ""
+            statusTitle = "Reading the document"
+            detail = clean.removePrefix("https://").removePrefix("http://").removePrefix("www.")
+                .take(64)
 
             try {
                 val resolved = ScribdResolver.resolve(webView, clean)
                 doc = resolved
                 stage = PressStage.READY
                 resolvedTick++
-                log("resolved \u201C${resolved.title}\u201D")
-                log("${resolved.pages.size} pages found")
-                statusText = "${resolved.pages.size} pages ready \u2014 A4, original quality."
+                progress = 0f
+                counter = "%d PP".format(resolved.pages.size)
+                statusTitle = "${resolved.pages.size} pages ready"
+                detail = resolved.title
             } catch (e: Exception) {
                 stage = PressStage.IDLE
-                statusText = "Pull a document to enable the press."
-                fail(e.message ?: "Could not read that document")
+                progress = 0f
+                counter = ""
+                fail("Could not read that page", e.message ?: "Try pulling again.")
             }
         }
     }
@@ -111,23 +118,30 @@ class InkpressController(
 
         job?.cancel()
         job = scope.launch {
+            val total = current.pages.size
             stage = PressStage.PRESSING
+            isError = false
             savedUri = null
+            savedLocation = ""
             progress = 0f
-            progressLabel = "Pressing 0 / ${current.pages.size}"
-            statusText = "Fetching pages and binding the PDF…"
-            log("press started \u2014 fetching ${current.pages.size} pages")
+            counter = "0 / $total"
+            statusTitle = "Pressing pages"
+            detail = "Fetching the original page scans…"
 
             try {
-                val total = current.pages.size
                 val images = repo.fetchAll(current) { have ->
                     withContext(Dispatchers.Main) {
                         progress = (have.toFloat() / total) * 0.9f
-                        progressLabel = "Pressing $have / $total"
+                        counter = "$have / $total"
+                        if (have >= total) {
+                            statusTitle = "Binding the PDF"
+                            detail = "Assembling $total A4 pages into one file…"
+                        }
                     }
                 }
-                progress = 0.94f
-                progressLabel = "Binding pages…"
+                progress = 0.95f
+                statusTitle = "Binding the PDF"
+                detail = "Assembling $total A4 pages into one file…"
 
                 val pdf = withContext(Dispatchers.IO) {
                     val out = File(context.cacheDir, "inkpress-press.pdf")
@@ -141,27 +155,19 @@ class InkpressController(
                 savedUri = saved.uri
                 savedLocation = saved.location
                 progress = 1f
-                progressLabel = "Saved"
+                counter = "$total / $total"
+                statusTitle = "Pressed to PDF"
+                detail = "${saved.name}  ·  $mb MB  ·  ${saved.location}"
                 stage = PressStage.DONE
-                statusText = "Saved \u2014 $total pages, $mb MB, A4."
-                log("saved ${saved.name} ($mb MB) in ${saved.location}", "ok")
             } catch (e: Exception) {
                 stage = PressStage.READY
                 progress = 0f
-                progressLabel = ""
-                statusText = "Press failed. Try Save PDF again."
-                fail(e.message ?: "Press failed")
+                counter = "$total PP"
+                statusTitle = "Press failed"
+                detail = e.message ?: "Could not bind the PDF. Try Save PDF again."
+                isError = true
+                errorTick++
             }
-        }
-    }
-
-    fun resetAfterDone() {
-        if (stage == PressStage.DONE) {
-            stage = PressStage.READY
-            progress = 0f
-            progressLabel = ""
-            statusText = doc?.let { "${it.pages.size} pages ready \u2014 A4, original quality." }
-                ?: "Pull a document to enable the press."
         }
     }
 
@@ -179,7 +185,7 @@ class InkpressController(
         try {
             context.startActivity(intent)
         } catch (e: Exception) {
-            fail("No PDF viewer found.")
+            fail("No PDF viewer found", "Install a PDF reader to open the saved file.")
         }
     }
 
@@ -195,7 +201,7 @@ class InkpressController(
                 Intent.createChooser(intent, "Share PDF").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         } catch (e: Exception) {
-            fail("Could not share the PDF.")
+            fail("Could not share the PDF", "Try Open PDF instead.")
         }
     }
 

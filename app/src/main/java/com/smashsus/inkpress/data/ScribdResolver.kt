@@ -2,7 +2,6 @@ package com.smashsus.inkpress.data
 
 import android.annotation.SuppressLint
 import android.graphics.Color
-import android.view.MotionEvent
 import android.webkit.WebView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -71,9 +70,8 @@ object ScribdResolver {
         webView.isFocusable = false
         webView.isFocusableInTouchMode = false
         webView.isHapticFeedbackEnabled = false
-        webView.setOnTouchListener { _, event ->
-            event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_UP
-        }
+        // Consume every touch so the off-screen WebView never steals taps or opens a keyboard.
+        webView.setOnTouchListener { _, _ -> true }
     }
 
     suspend fun resolve(webView: WebView, url: String, timeoutMs: Long = 90_000L): ScribdDoc =
